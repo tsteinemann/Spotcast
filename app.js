@@ -424,6 +424,22 @@ function coordBlock(la, ln){
     <button type="button" class="coord" data-copy="${fmtDDM(la,ln)}"><span>Chartplotter</span><b>${fmtDDM(la,ln)}</b><i>Copy</i></button></div>`;
 }
 const wireCoords = root => root.querySelectorAll('.coord').forEach(b => b.onclick = e => { e.stopPropagation(); copyText(b.dataset.copy, b.querySelector('i')); });
+// ---- artificial reefs: tappable dots (above the spot layer) that open a card with what's down there and its coordinates
+const REEF_ICON = {}; const reefIcon = vessel => REEF_ICON[vessel] || (REEF_ICON[vessel] = L.divIcon({className:'reef-ic' + (vessel ? ' vessel' : ''), iconSize:[28,28], iconAnchor:[14,14], html:'<i></i>'}));
+const reefDate = d => { const m = String(d||'').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? new Date(+m[3], m[1]-1, +m[2]).toLocaleDateString('en-US', {month:'short', year:'numeric'}) : (d ? esc(d) : ''); };
+function reefMarker(la, ln, info){ // info: {name, kind, vessel, desc, depth, relief, tons, date, county, source}
+  const m = L.marker([la, ln], {pane:'places', icon:reefIcon(!!info.vessel), keyboard:false, title:info.name});
+  placeTap(m, tok => {
+    const sub = [info.kind, info.depth ? `${Math.round(info.depth)} ft deep` : ''].filter(Boolean).map(esc).join(' · ');
+    const rows = prow('What', info.desc ? esc(info.desc) : '') + prow('Relief', info.relief ? `${info.relief} ft off the bottom` : '') + prow('Weight', info.tons ? `${info.tons} tons` : '')
+      + prow('Placed', reefDate(info.date)) + prow('County', info.county ? esc(info.county) : '') + coordBlock(la, ln);
+    showPlace(pcard(info.name, sub, rows, `<div class="pc-foot"><button type="button" class="pc-btn" id="reefShare">Share</button></div><div class="pc-note">${esc(info.source || 'FWC artificial reef program')}. Coordinates are where the material was placed; it can settle or shift.</div>`), m, tok);
+    wireCoords($('placeBody'));
+    $('reefShare').onclick = () => { const txt = `${info.name}${info.depth ? ' (' + Math.round(info.depth) + ' ft)' : ''}\n${fmtDec(la,ln)}\n${fmtDDM(la,ln)}`;
+      if (navigator.share) navigator.share({title:info.name, text:txt}).catch(()=>{}); else copyText(txt, $('reefShare')); };
+  });
+  return m;
+}
 // press and hold anywhere on the map to drop a pin and get its coordinates
 const PIN_ICON = L.divIcon({className:'drop-pin', iconSize:[28,40], iconAnchor:[14,38],
   html:'<svg width="28" height="40" viewBox="0 0 28 40" aria-hidden="true"><path d="M14 1C6.8 1 1 6.7 1 13.8 1 23.5 14 39 14 39s13-15.5 13-25.2C27 6.7 21.2 1 14 1z" fill="#62d8c7" stroke="#06211d" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="#06211d"/></svg>'});
@@ -712,10 +728,12 @@ async function loadCell(key){
   // passes
   inlets.forEach(f => { const c=[f.geometry.coordinates[1], f.geometry.coordinates[0]]; push('pass', f.properties.NAME || 'Pass', c, {poly:circle(c[0],c[1],300)}); });
   // reefs
-  reefs.slice(0,15).forEach(f => { const p=f.properties, c=[p.Lat_DD ?? f.geometry.coordinates[1], p.Long_DD ?? f.geometry.coordinates[0]];
+  reefs.forEach((f, n) => { const p=f.properties, c=[p.Lat_DD ?? f.geometry.coordinates[1], p.Long_DD ?? f.geometry.coordinates[0]];
+    OV.reefs.addLayer(reefMarker(c[0], c[1], {name:p.Name || 'Artificial reef', kind:p.MatCat==='Vessel' ? 'Sunken vessel' : (p.MatCat && !/^other$/i.test(p.MatCat) ? p.MatCat + ' reef' : 'Artificial reef'), vessel:p.MatCat==='Vessel',
+      desc:p.Description || p.MatDescrip, depth:p.Depth, relief:p.Relief, tons:p.Tonnage, date:p.DeployDate, county:p.County ? p.County + ' County' : '', source:'FWC artificial reef program'}));
+    if (n >= 15) return;
     push('reef', p.Name || 'Artificial reef', c, {poly:circle(c[0],c[1],120,12)}, {depth: p.Depth ? p.Depth+' ft' : 'Unknown', structure:`Man-made reef: ${p.MatDescrip || p.MatCat || 'structure'}${p.Relief?', '+p.Relief+' ft relief':''}`, gps:`${c[0].toFixed(5)}, ${c[1].toFixed(5)}`});
-    OV.reefs.addLayer(L.circleMarker(c, {pane:'habitat', radius:p.MatCat==='Vessel'?6.5:5, color:'#08161a', weight:1.5, fillColor:p.MatCat==='Vessel'?'#ffd23d':'#ff8a3d', fillOpacity:1})
-      .bindPopup(`<b>${esc(p.Name||'Artificial reef')}</b><br>${p.Depth?esc(p.Depth)+' ft deep · ':''}${esc(p.MatCat==='Vessel'?'Sunken vessel':p.MatCat||'Reef')}<br>${esc(p.MatDescrip||'')}${p.DeployDate?'<br>Placed '+esc(p.DeployDate):''}<br>${c[0].toFixed(5)}, ${c[1].toFixed(5)}`)); });
+  });
   // ---- water checks from the depth model (z13 tiles for this cell are loaded above)
   const depthFt = (la,ln) => { const v = demAt(la,ln); return v===null ? null : -(v+0.2)*3.28084; };
   const offsetPt = (p, nx, ny, m) => [p[0] + ny*m/111320, p[1] + nx*m/(111320*Math.cos(p[0]*Math.PI/180))];
@@ -863,7 +881,7 @@ async function loadCell(key){
     GA.inshore.forEach(([nm, la, ln]) => { if (!inBox([la, ln])) return;
       push('reef', nm+' inshore reef', [la, ln], {poly:circle(la, ln, 120, 12)}, {depth:'Inshore', structure:'Georgia DNR inshore reef in a sound or river', gps:`${la.toFixed(5)}, ${ln.toFixed(5)}`}); });
     GA.reefs.concat(GA.inshore).forEach(([nm, la, ln]) => { if (!inBox([la, ln])) return;
-      OV.reefs.addLayer(L.circleMarker([la, ln], {pane:'habitat', radius:5, color:'#08161a', weight:1.5, fillColor:'#ff8a3d', fillOpacity:1}).bindPopup(`<b>${esc(nm)}</b><br>Georgia DNR artificial reef<br>${la.toFixed(5)}, ${ln.toFixed(5)}`)); });
+      OV.reefs.addLayer(reefMarker(la, ln, {name:nm, kind:'Artificial reef', source:'Georgia DNR artificial reef program'})); });
     const seenBr = [];
     nbi.forEach(f => { const p = f.properties || {}, c0 = [f.geometry.coordinates[1], f.geometry.coordinates[0]];
       if (seenBr.some(q => distKm(q, c0) < 0.25)) return; seenBr.push(c0); // twin spans count once
